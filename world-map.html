@@ -1,0 +1,503 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  body { margin: 0; padding: 0; background: #0a1628; font-family: var(--font-sans, sans-serif); }
+  h2.sr-only { position: absolute; left: -9999px; }
+  #map-container { width: 100%; position: relative; background: #0a1628; }
+  #tooltip {
+    position: absolute;
+    background: rgba(8,18,36,0.97);
+    color: #e0eaf8;
+    padding: 7px 13px;
+    border-radius: 7px;
+    font-size: 12px;
+    pointer-events: none;
+    display: none;
+    border: 1px solid #2a4a7a;
+    z-index: 100;
+    min-width: 130px;
+    max-width: 200px;
+  }
+  #tooltip b { font-size: 13px; display: block; margin-bottom: 3px; color: #90c0f8; }
+  #tooltip .cap { color: #b0d0f0; }
+  #tooltip .reg { color: #607090; font-size: 11px; margin-top: 2px; }
+  #legend {
+    position: absolute;
+    bottom: 14px;
+    left: 14px;
+    background: rgba(8,18,36,0.93);
+    border: 1px solid #1e3a5e;
+    border-radius: 8px;
+    padding: 9px 13px;
+    color: #a0b8d8;
+    font-size: 11px;
+    z-index: 10;
+    line-height: 1.7;
+  }
+  #legend div { display: flex; align-items: center; gap: 7px; }
+  .lsq { width: 13px; height: 9px; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+  #title-bar {
+    background: rgba(5,12,28,0.99);
+    color: #6aaef8;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    padding: 8px 0 7px;
+    border-bottom: 1px solid #162e54;
+  }
+  #zoom-controls {
+    position: absolute;
+    top: 44px;
+    right: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    z-index: 10;
+  }
+  #zoom-controls button {
+    width: 28px; height: 28px;
+    background: rgba(8,18,36,0.93);
+    border: 1px solid #2a4a7a;
+    color: #7ab8f8;
+    border-radius: 5px;
+    font-size: 16px;
+    cursor: pointer;
+    line-height: 1;
+    padding: 0;
+  }
+  #zoom-controls button:hover { background: rgba(30,58,100,0.95); }
+  svg { display: block; width: 100%; cursor: grab; }
+  svg:active { cursor: grabbing; }
+  .country { stroke: #142840; stroke-width: 0.3; cursor: pointer; }
+  .country:hover { stroke: #5fa0e8; stroke-width: 0.9; }
+  .ocean-label { font-size: 9px; fill: rgba(100,160,255,0.38); pointer-events: none; font-style: italic; letter-spacing: 0.14em; }
+  .graticule { stroke: #172f50; stroke-width: 0.18; fill: none; }
+  .country-label { pointer-events: none; font-weight: 400; }
+</style>
+</head>
+<body>
+<h2 class="sr-only">Ultra HD interactive political world map showing all countries with borders, capitals, zoom and hover details</h2>
+<div id="title-bar">WORLD POLITICAL MAP — 2026</div>
+<div id="map-container">
+  <div id="tooltip"></div>
+  <div id="zoom-controls">
+    <button id="zin" title="Zoom in">+</button>
+    <button id="zout" title="Zoom out">−</button>
+    <button id="zreset" title="Reset" style="font-size:11px;">⌂</button>
+  </div>
+  <div id="legend">
+    <div><span class="lsq" style="background:#2e7d5e"></span> Africa</div>
+    <div><span class="lsq" style="background:#3d68a4"></span> Europe</div>
+    <div><span class="lsq" style="background:#b87030"></span> Asia</div>
+    <div><span class="lsq" style="background:#6a3a8a"></span> N. &amp; S. America</div>
+    <div><span class="lsq" style="background:#1e6050"></span> Oceania</div>
+    <div><span class="lsq" style="background:#4a7a60"></span> Middle East</div>
+    <div><span class="lsq" style="background:#2a4060"></span> Central Asia</div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+<script>
+const W = 1360, H = 700;
+const container = document.getElementById('map-container');
+const tooltip = document.getElementById('tooltip');
+
+const svg = d3.select('#map-container').append('svg')
+  .attr('viewBox', `0 0 ${W} ${H}`)
+  .attr('width', '100%');
+
+const g = svg.append('g');
+
+const projection = d3.geoNaturalEarth1().scale(216).translate([W/2, H/2+10]);
+const path = d3.geoPath().projection(projection);
+
+// Zoom behaviour
+const zoom = d3.zoom().scaleExtent([1, 14]).on('zoom', e => {
+  g.attr('transform', e.transform);
+  const s = e.transform.k;
+  g.selectAll('.country-label').attr('font-size', d => {
+    const base = d._labelSize || 5.5;
+    return Math.max(3, Math.min(base, base / Math.sqrt(s))) + 'px';
+  });
+  g.selectAll('.country').attr('stroke-width', 0.3 / s);
+});
+svg.call(zoom);
+
+document.getElementById('zin').onclick = () => svg.transition().call(zoom.scaleBy, 1.7);
+document.getElementById('zout').onclick = () => svg.transition().call(zoom.scaleBy, 0.6);
+document.getElementById('zreset').onclick = () => svg.transition().call(zoom.transform, d3.zoomIdentity);
+
+// Country metadata: id -> {name, capital, region, color}
+const countries_meta = {
+  // Africa
+  '012':{n:'Algeria',c:'Algiers',r:'Africa',col:'#2e7a5c'},
+  '024':{n:'Angola',c:'Luanda',r:'Africa',col:'#387860'},
+  '072':{n:'Botswana',c:'Gaborone',r:'Africa',col:'#2a7258'},
+  '108':{n:'Burundi',c:'Gitega',r:'Africa',col:'#327860'},
+  '120':{n:'Cameroon',c:'Yaoundé',r:'Africa',col:'#3c8a6a'},
+  '140':{n:'Central African Rep.',c:'Bangui',r:'Africa',col:'#347060'},
+  '148':{n:'Chad',c:"N'Djamena",r:'Africa',col:'#2e6a58'},
+  '174':{n:'Comoros',c:'Moroni',r:'Africa',col:'#3a8468'},
+  '175':{n:'Mayotte',c:'Mamoudzou',r:'Africa',col:'#2a7060'},
+  '178':{n:'Republic of Congo',c:'Brazzaville',r:'Africa',col:'#3e8870'},
+  '180':{n:'DR Congo',c:'Kinshasa',r:'Africa',col:'#347060'},
+  '204':{n:'Benin',c:'Porto-Novo',r:'Africa',col:'#2e7060'},
+  '226':{n:'Equatorial Guinea',c:'Malabo',r:'Africa',col:'#387a66'},
+  '231':{n:'Ethiopia',c:'Addis Ababa',r:'Africa',col:'#2c6856'},
+  '232':{n:'Eritrea',c:'Asmara',r:'Africa',col:'#3e8070'},
+  '266':{n:'Gabon',c:'Libreville',r:'Africa',col:'#347462'},
+  '270':{n:'Gambia',c:'Banjul',r:'Africa',col:'#3a8468'},
+  '288':{n:'Ghana',c:'Accra',r:'Africa',col:'#3a7e68'},
+  '324':{n:'Guinea',c:'Conakry',r:'Africa',col:'#2e6e5c'},
+  '328':{n:'Guyana',c:'Georgetown',r:'S. America',col:'#6a3a8a'},
+  '384':{n:"Côte d'Ivoire",c:'Yamoussoukro',r:'Africa',col:'#3c8c6e'},
+  '404':{n:'Kenya',c:'Nairobi',r:'Africa',col:'#2e7a5e'},
+  '426':{n:'Lesotho',c:'Maseru',r:'Africa',col:'#347860'},
+  '430':{n:'Liberia',c:'Monrovia',r:'Africa',col:'#3a8068'},
+  '434':{n:'Libya',c:'Tripoli',r:'Africa',col:'#2e6e5a'},
+  '450':{n:'Madagascar',c:'Antananarivo',r:'Africa',col:'#387866'},
+  '454':{n:'Malawi',c:'Lilongwe',r:'Africa',col:'#2a6e58'},
+  '466':{n:'Mali',c:'Bamako',r:'Africa',col:'#3c8870'},
+  '478':{n:'Mauritania',c:'Nouakchott',r:'Africa',col:'#307860'},
+  '480':{n:'Mauritius',c:'Port Louis',r:'Africa',col:'#3a8668'},
+  '504':{n:'Morocco',c:'Rabat',r:'Africa',col:'#2e7460'},
+  '508':{n:'Mozambique',c:'Maputo',r:'Africa',col:'#388a68'},
+  '516':{n:'Namibia',c:'Windhoek',r:'Africa',col:'#387860'},
+  '562':{n:'Niger',c:'Niamey',r:'Africa',col:'#317260'},
+  '566':{n:'Nigeria',c:'Abuja',r:'Africa',col:'#3c8a70'},
+  '624':{n:'Guinea-Bissau',c:'Bissau',r:'Africa',col:'#2e7060'},
+  '630':{n:'Puerto Rico',c:'San Juan',r:'Caribbean',col:'#6a3a8a'},
+  '638':{n:'Réunion',c:'Saint-Denis',r:'Africa',col:'#2a7a5e'},
+  '646':{n:'Rwanda',c:'Kigali',r:'Africa',col:'#2e6a5a'},
+  '654':{n:'Saint Helena',c:'Jamestown',r:'Africa',col:'#3a8068'},
+  '678':{n:'São Tomé & Príncipe',c:'São Tomé',r:'Africa',col:'#377258'},
+  '686':{n:'Senegal',c:'Dakar',r:'Africa',col:'#3e8a68'},
+  '694':{n:'Sierra Leone',c:'Freetown',r:'Africa',col:'#377a62'},
+  '706':{n:'Somalia',c:'Mogadishu',r:'Africa',col:'#2f7a60'},
+  '710':{n:'South Africa',c:'Pretoria',r:'Africa',col:'#278060'},
+  '716':{n:'Zimbabwe',c:'Harare',r:'Africa',col:'#2d7562'},
+  '724':{n:'Spain',c:'Madrid',r:'Europe',col:'#3d6ea8'},
+  '729':{n:'Sudan',c:'Khartoum',r:'Africa',col:'#337060'},
+  '740':{n:'Suriname',c:'Paramaribo',r:'S. America',col:'#6a3a8a'},
+  '762':{n:'Tajikistan',c:'Dushanbe',r:'C. Asia',col:'#2a4060'},
+  '768':{n:'Togo',c:'Lomé',r:'Africa',col:'#33806a'},
+  '788':{n:'Tunisia',c:'Tunis',r:'Africa',col:'#2a7060'},
+  '800':{n:'Uganda',c:'Kampala',r:'Africa',col:'#357260'},
+  '834':{n:'Tanzania',c:'Dodoma',r:'Africa',col:'#2a7458'},
+  '894':{n:'Zambia',c:'Lusaka',r:'Africa',col:'#307a62'},
+  '736':{n:'Sudan',c:'Khartoum',r:'Africa',col:'#337060'},
+  '728':{n:'South Sudan',c:'Juba',r:'Africa',col:'#2e7060'},
+  // Europe
+  '008':{n:'Albania',c:'Tirana',r:'Europe',col:'#3d6faa'},
+  '020':{n:'Andorra',c:'Andorra la Vella',r:'Europe',col:'#4878b2'},
+  '040':{n:'Austria',c:'Vienna',r:'Europe',col:'#3a68a0'},
+  '056':{n:'Belgium',c:'Brussels',r:'Europe',col:'#4270ae'},
+  '070':{n:'Bosnia & Herz.',c:'Sarajevo',r:'Europe',col:'#3d6ea8'},
+  '100':{n:'Bulgaria',c:'Sofia',r:'Europe',col:'#4070a8'},
+  '112':{n:'Belarus',c:'Minsk',r:'Europe',col:'#4272aa'},
+  '191':{n:'Croatia',c:'Zagreb',r:'Europe',col:'#3e72ac'},
+  '196':{n:'Cyprus',c:'Nicosia',r:'Europe',col:'#4878b2'},
+  '203':{n:'Czech Republic',c:'Prague',r:'Europe',col:'#3a6aa4'},
+  '208':{n:'Denmark',c:'Copenhagen',r:'Europe',col:'#4272ac'},
+  '233':{n:'Estonia',c:'Tallinn',r:'Europe',col:'#4070a8'},
+  '246':{n:'Finland',c:'Helsinki',r:'Europe',col:'#3e6ea8'},
+  '250':{n:'France',c:'Paris',r:'Europe',col:'#3968a0'},
+  '276':{n:'Germany',c:'Berlin',r:'Europe',col:'#4272ae'},
+  '300':{n:'Greece',c:'Athens',r:'Europe',col:'#3d72ac'},
+  '348':{n:'Hungary',c:'Budapest',r:'Europe',col:'#4070aa'},
+  '352':{n:'Iceland',c:'Reykjavík',r:'Europe',col:'#4272ae'},
+  '372':{n:'Ireland',c:'Dublin',r:'Europe',col:'#3d6ea8'},
+  '380':{n:'Italy',c:'Rome',r:'Europe',col:'#3a68a2'},
+  '428':{n:'Latvia',c:'Riga',r:'Europe',col:'#4070aa'},
+  '438':{n:'Liechtenstein',c:'Vaduz',r:'Europe',col:'#4272ae'},
+  '440':{n:'Lithuania',c:'Vilnius',r:'Europe',col:'#4070a8'},
+  '442':{n:'Luxembourg',c:'Luxembourg',r:'Europe',col:'#4878b2'},
+  '470':{n:'Malta',c:'Valletta',r:'Europe',col:'#4272ae'},
+  '492':{n:'Monaco',c:'Monaco',r:'Europe',col:'#4878b2'},
+  '498':{n:'Moldova',c:'Chișinău',r:'Europe',col:'#4272aa'},
+  '499':{n:'Montenegro',c:'Podgorica',r:'Europe',col:'#3d6ea8'},
+  '528':{n:'Netherlands',c:'Amsterdam',r:'Europe',col:'#3d70a8'},
+  '578':{n:'Norway',c:'Oslo',r:'Europe',col:'#4272aa'},
+  '616':{n:'Poland',c:'Warsaw',r:'Europe',col:'#3e70a8'},
+  '620':{n:'Portugal',c:'Lisbon',r:'Europe',col:'#4272ac'},
+  '642':{n:'Romania',c:'Bucharest',r:'Europe',col:'#3d70a8'},
+  '643':{n:'Russia',c:'Moscow',r:'Europe',col:'#4060a8'},
+  '688':{n:'Serbia',c:'Belgrade',r:'Europe',col:'#3e72aa'},
+  '703':{n:'Slovakia',c:'Bratislava',r:'Europe',col:'#4070a8'},
+  '705':{n:'Slovenia',c:'Ljubljana',r:'Europe',col:'#4272ae'},
+  '756':{n:'Switzerland',c:'Bern',r:'Europe',col:'#4272ae'},
+  '752':{n:'Sweden',c:'Stockholm',r:'Europe',col:'#3e70a8'},
+  '804':{n:'Ukraine',c:'Kyiv',r:'Europe',col:'#3e70a8'},
+  '807':{n:'North Macedonia',c:'Skopje',r:'Europe',col:'#3d70a8'},
+  '826':{n:'United Kingdom',c:'London',r:'Europe',col:'#3d70a8'},
+  '831':{n:'Guernsey',c:'St Peter Port',r:'Europe',col:'#4272ae'},
+  '832':{n:'Jersey',c:'Saint Helier',r:'Europe',col:'#4272ae'},
+  // Asia (non-Middle East)
+  '004':{n:'Afghanistan',c:'Kabul',r:'Asia',col:'#b87030'},
+  '050':{n:'Bangladesh',c:'Dhaka',r:'Asia',col:'#c87828'},
+  '064':{n:'Bhutan',c:'Thimphu',r:'Asia',col:'#bc7228'},
+  '104':{n:'Myanmar',c:'Naypyidaw',r:'Asia',col:'#b86c28'},
+  '116':{n:'Cambodia',c:'Phnom Penh',r:'Asia',col:'#c07528'},
+  '144':{n:'Sri Lanka',c:'Sri Jayawardenepura',r:'Asia',col:'#bc7228'},
+  '156':{n:'China',c:'Beijing',r:'Asia',col:'#c47028'},
+  '360':{n:'Indonesia',c:'Jakarta',r:'Asia',col:'#c87828'},
+  '364':{n:'Iran',c:'Tehran',r:'Middle East',col:'#4a7a60'},
+  '368':{n:'Iraq',c:'Baghdad',r:'Middle East',col:'#4a7a60'},
+  '392':{n:'Japan',c:'Tokyo',r:'Asia',col:'#c07228'},
+  '398':{n:'Kazakhstan',c:'Astana',r:'C. Asia',col:'#2a4060'},
+  '408':{n:'North Korea',c:'Pyongyang',r:'Asia',col:'#b87030'},
+  '410':{n:'South Korea',c:'Seoul',r:'Asia',col:'#c27228'},
+  '417':{n:'Kyrgyzstan',c:'Bishkek',r:'C. Asia',col:'#2a4060'},
+  '418':{n:'Laos',c:'Vientiane',r:'Asia',col:'#c47028'},
+  '458':{n:'Malaysia',c:'Kuala Lumpur',r:'Asia',col:'#c07828'},
+  '496':{n:'Mongolia',c:'Ulaanbaatar',r:'Asia',col:'#b87030'},
+  '524':{n:'Nepal',c:'Kathmandu',r:'Asia',col:'#bc7028'},
+  '586':{n:'Pakistan',c:'Islamabad',r:'Asia',col:'#b8752a'},
+  '608':{n:'Philippines',c:'Manila',r:'Asia',col:'#c07828'},
+  '702':{n:'Singapore',c:'Singapore',r:'Asia',col:'#c07828'},
+  '704':{n:'Vietnam',c:'Hanoi',r:'Asia',col:'#c07228'},
+  '158':{n:'Taiwan',c:'Taipei',r:'Asia',col:'#c47028'},
+  '764':{n:'Thailand',c:'Bangkok',r:'Asia',col:'#c27028'},
+  '762':{n:'Tajikistan',c:'Dushanbe',r:'C. Asia',col:'#2a4060'},
+  '795':{n:'Turkmenistan',c:'Ashgabat',r:'C. Asia',col:'#2a4060'},
+  '860':{n:'Uzbekistan',c:'Tashkent',r:'C. Asia',col:'#2a4060'},
+  '764':{n:'Thailand',c:'Bangkok',r:'Asia',col:'#c27028'},
+  '626':{n:'Timor-Leste',c:'Dili',r:'Asia',col:'#c07828'},
+  // Middle East
+  '376':{n:'Israel',c:'Jerusalem',r:'Middle East',col:'#4a7a60'},
+  '400':{n:'Jordan',c:'Amman',r:'Middle East',col:'#4a7a60'},
+  '414':{n:'Kuwait',c:'Kuwait City',r:'Middle East',col:'#4a7a60'},
+  '422':{n:'Lebanon',c:'Beirut',r:'Middle East',col:'#4a7a60'},
+  '512':{n:'Oman',c:'Muscat',r:'Middle East',col:'#4a7a60'},
+  '634':{n:'Qatar',c:'Doha',r:'Middle East',col:'#4a7a60'},
+  '682':{n:'Saudi Arabia',c:'Riyadh',r:'Middle East',col:'#4a7a60'},
+  '760':{n:'Syria',c:'Damascus',r:'Middle East',col:'#4a7a60'},
+  '784':{n:'UAE',c:'Abu Dhabi',r:'Middle East',col:'#4a7a60'},
+  '792':{n:'Turkey',c:'Ankara',r:'Middle East',col:'#5a8a6a'},
+  '887':{n:'Yemen',c:"Sana'a",r:'Middle East',col:'#4a7a60'},
+  '275':{n:'Palestine',c:'Ramallah',r:'Middle East',col:'#4a7a60'},
+  // Americas
+  '032':{n:'Argentina',c:'Buenos Aires',r:'S. America',col:'#6a3a8a'},
+  '068':{n:'Bolivia',c:'Sucre',r:'S. America',col:'#6a3a8a'},
+  '076':{n:'Brazil',c:'Brasília',r:'S. America',col:'#7a4a9a'},
+  '124':{n:'Canada',c:'Ottawa',r:'N. America',col:'#5a3a7a'},
+  '152':{n:'Chile',c:'Santiago',r:'S. America',col:'#6a3a8a'},
+  '170':{n:'Colombia',c:'Bogotá',r:'S. America',col:'#6a3a8a'},
+  '188':{n:'Costa Rica',c:'San José',r:'C. America',col:'#6a3a8a'},
+  '192':{n:'Cuba',c:'Havana',r:'Caribbean',col:'#6a3a8a'},
+  '214':{n:'Dominican Rep.',c:'Santo Domingo',r:'Caribbean',col:'#6a3a8a'},
+  '218':{n:'Ecuador',c:'Quito',r:'S. America',col:'#6a3a8a'},
+  '222':{n:'El Salvador',c:'San Salvador',r:'C. America',col:'#6a3a8a'},
+  '320':{n:'Guatemala',c:'Guatemala City',r:'C. America',col:'#6a3a8a'},
+  '328':{n:'Guyana',c:'Georgetown',r:'S. America',col:'#6a3a8a'},
+  '332':{n:'Haiti',c:'Port-au-Prince',r:'Caribbean',col:'#6a3a8a'},
+  '340':{n:'Honduras',c:'Tegucigalpa',r:'C. America',col:'#6a3a8a'},
+  '388':{n:'Jamaica',c:'Kingston',r:'Caribbean',col:'#6a3a8a'},
+  '484':{n:'Mexico',c:'Mexico City',r:'N. America',col:'#6a3a8a'},
+  '558':{n:'Nicaragua',c:'Managua',r:'C. America',col:'#6a3a8a'},
+  '591':{n:'Panama',c:'Panama City',r:'C. America',col:'#6a3a8a'},
+  '600':{n:'Paraguay',c:'Asunción',r:'S. America',col:'#6a3a8a'},
+  '604':{n:'Peru',c:'Lima',r:'S. America',col:'#6a3a8a'},
+  '630':{n:'Puerto Rico',c:'San Juan',r:'Caribbean',col:'#6a3a8a'},
+  '740':{n:'Suriname',c:'Paramaribo',r:'S. America',col:'#6a3a8a'},
+  '780':{n:'Trinidad & Tobago',c:'Port of Spain',r:'Caribbean',col:'#6a3a8a'},
+  '840':{n:'United States',c:'Washington D.C.',r:'N. America',col:'#4a3a7a'},
+  '858':{n:'Uruguay',c:'Montevideo',r:'S. America',col:'#6a3a8a'},
+  '862':{n:'Venezuela',c:'Caracas',r:'S. America',col:'#6a3a8a'},
+  // Oceania
+  '036':{n:'Australia',c:'Canberra',r:'Oceania',col:'#1e6050'},
+  '242':{n:'Fiji',c:'Suva',r:'Oceania',col:'#2e7060'},
+  '554':{n:'New Zealand',c:'Wellington',r:'Oceania',col:'#2a6a5a'},
+  '598':{n:'Papua New Guinea',c:'Port Moresby',r:'Oceania',col:'#2e7060'},
+  '090':{n:'Solomon Islands',c:'Honiara',r:'Oceania',col:'#2e7060'},
+  '548':{n:'Vanuatu',c:'Port Vila',r:'Oceania',col:'#2a6a5a'},
+  '776':{n:'Tonga',c:"Nuku'alofa",r:'Oceania',col:'#2a6a5a'},
+  '882':{n:'Samoa',c:'Apia',r:'Oceania',col:'#2a6a5a'},
+  '296':{n:'Kiribati',c:'Tarawa',r:'Oceania',col:'#2a6a5a'},
+  '520':{n:'Nauru',c:'Yaren',r:'Oceania',col:'#2a6a5a'},
+  '584':{n:'Marshall Islands',c:'Majuro',r:'Oceania',col:'#2a6a5a'},
+  '583':{n:'Micronesia',c:'Palikir',r:'Oceania',col:'#2a6a5a'},
+  '585':{n:'Palau',c:'Ngerulmud',r:'Oceania',col:'#2a6a5a'},
+  '626':{n:'Timor-Leste',c:'Dili',r:'Oceania',col:'#2a6a5a'},
+};
+
+function getColor(id) {
+  const s = String(id).padStart(3,'0');
+  return (countries_meta[s] && countries_meta[s].col) || '#2a3e5a';
+}
+
+const capitalCoords = {
+  '840':[-77.04,38.91],'124':[-75.70,45.42],'076':[-47.93,-15.78],'032':[-58.38,-34.60],
+  '156':[116.41,39.90],'356':[77.21,28.61],'643':[37.62,55.76],'036':[149.13,-35.28],
+  '276':[13.41,52.52],'250':[2.35,48.86],'826':[-0.13,51.51],'380':[12.50,41.90],
+  '724':[-3.71,40.42],'392':[139.69,35.69],'410':[126.98,37.57],'504':[-6.85,33.97],
+  '682':[46.72,24.69],'818':[31.24,30.04],'710':[28.19,-25.75],'804':[30.52,50.45],
+  '792':[32.87,39.93],'364':[51.39,35.69],'484':[-99.13,19.43],'360':[106.85,-6.21],
+  '566':[7.50,9.06],'050':[90.41,23.81],'586':[73.05,33.68],'764':[100.51,13.75],
+  '704':[105.85,21.03],'116':[104.93,11.56],'104':[96.17,16.84],'276':[13.41,52.52],
+  '400':[35.93,31.95],'376':[35.22,31.77],'422':[35.50,33.89],'760':[36.29,33.51],
+  '887':[44.19,15.37],'512':[58.38,23.59],'414':[47.98,29.38],'634':[51.53,25.29],
+  '784':[54.37,24.47],'368':[44.37,33.32],'682':[46.72,24.69],'275':[35.21,31.90],
+  '008':[19.83,41.33],'040':[16.37,48.21],'056':[4.35,50.85],'070':[18.42,43.85],
+  '100':[23.32,42.70],'112':[27.55,53.90],'191':[15.98,45.82],'203':[14.44,50.08],
+  '208':[12.57,55.68],'233':[24.75,59.44],'246':[24.94,60.17],'300':[23.73,37.98],
+  '348':[19.04,47.50],'352':[-21.94,64.14],'372':[-6.26,53.35],'428':[24.11,56.95],
+  '440':[25.28,54.69],'442':[6.13,49.61],'498':[28.86,47.01],'499':[19.27,42.44],
+  '528':[4.90,52.37],'578':[10.75,59.91],'616':[21.01,52.23],'620':[-9.14,38.72],
+  '642':[26.10,44.43],'688':[20.47,44.82],'703':[17.11,48.15],'705':[14.51,46.06],
+  '752':[18.07,59.33],'756':[7.45,46.95],'807':[21.43,41.99],'832':[-2.10,49.19],
+  '004':[69.21,34.56],'064':[89.64,27.47],'144':[79.86,6.93],'458':[101.68,3.14],
+  '524':[85.32,27.72],'702':[103.82,1.35],'608':[120.98,14.60],'158':[121.56,25.05],
+  '392':[139.69,35.69],'408':[125.75,39.02],'410':[126.98,37.57],'398':[71.45,51.18],
+  '417':[74.57,42.87],'418':[102.60,17.97],'496':[106.92,47.89],'795':[58.38,37.95],
+  '860':[69.24,41.30],'762':[68.77,38.56],'626':[125.73,-8.56],
+  '032':[-58.38,-34.60],'068':[-68.12,-16.49],'076':[-47.93,-15.78],'124':[-75.70,45.42],
+  '152':[-70.65,-33.46],'170':[-74.07,4.71],'188':[-84.09,9.93],'192':[-82.37,23.11],
+  '214':[-69.93,18.49],'218':[-78.47,-0.18],'222':[-89.22,13.69],'320':[-90.51,14.63],
+  '328':[-58.16,6.81],'332':[-72.31,18.59],'340':[-87.21,14.11],'388':[-76.79,17.99],
+  '484':[-99.13,19.43],'558':[-86.24,12.11],'591':[-79.52,8.99],'600':[-57.64,-25.29],
+  '604':[-77.04,-12.05],'630':[-66.11,18.47],'740':[-55.17,5.87],'780':[-61.52,10.65],
+  '858':[-56.15,-34.90],'862':[-66.92,10.48],
+  '036':[149.13,-35.28],'242':[178.43,-18.14],'554':[174.78,-41.29],
+  '598':[147.19,-9.44],'090':[159.95,-9.43],'776':[-175.20,-21.14],'882':[-171.77,-13.83],
+  '024':[-8.81,13.23],'108':[29.36,-3.38],'120':[11.50,3.85],'140':[18.52,4.36],
+  '148':[15.04,12.10],'174':[43.26,-11.70],'178':[15.28,-4.27],'180':[15.32,-4.32],
+  '204':[2.42,6.37],'226':[8.77,3.75],'231':[38.75,9.03],'232':[38.93,15.34],
+  '266':[9.45,0.39],'270':[-16.58,13.45],'288':[-0.20,5.56],'324':[-13.68,9.54],
+  '384':[-5.28,5.35],'404':[36.82,-1.29],'426':[27.48,-29.31],'430':[-10.80,6.30],
+  '434':[13.18,32.90],'450':[47.54,-18.92],'454':[33.79,-13.97],'466':[-8.00,12.64],
+  '478':[-15.98,18.09],'504':[-6.85,33.97],'508':[32.57,-25.97],'516':[17.08,-22.56],
+  '562':[2.11,13.51],'566':[7.50,9.06],'624':[-15.60,11.86],'638':[55.45,-20.87],
+  '646':[30.06,-1.94],'678':[6.73,0.34],'686':[-17.45,14.69],'694':[-13.23,8.48],
+  '706':[45.34,2.05],'710':[28.19,-25.75],'716':[31.05,-17.83],'728':[31.60,4.85],
+  '729':[32.53,15.55],'768':[1.22,6.13],'800':[32.58,0.35],'834':[35.74,-6.19],
+  '894':[28.28,-15.42]
+};
+
+fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-50m.json')
+  .then(r => r.json())
+  .then(world => {
+    const countriesFeatures = topojson.feature(world, world.objects.countries);
+    const borders = topojson.mesh(world, world.objects.countries, (a,b) => a !== b);
+    const land = topojson.feature(world, world.objects.land);
+
+    const defs = g.append('defs');
+    defs.append('path').attr('id','sphere').attr('d', path({type:'Sphere'}));
+
+    g.append('use').attr('href','#sphere').attr('fill','#0d1e3a').attr('stroke','none');
+
+    // Graticules
+    const grat = d3.geoGraticule()();
+    g.append('path').datum(grat).attr('class','graticule').attr('d',path);
+
+    // Countries
+    g.selectAll('.country')
+      .data(countriesFeatures.features)
+      .join('path')
+        .attr('class','country')
+        .attr('d', path)
+        .attr('fill', d => getColor(d.id))
+        .on('mousemove', function(event, d) {
+          const id = String(d.id).padStart(3,'0');
+          const info = countries_meta[id];
+          const name = info ? info.n : `Country #${d.id}`;
+          const cap = info ? info.c : '—';
+          const reg = info ? info.r : '';
+          tooltip.innerHTML = `<b>${name}</b><span class="cap">🏛 ${cap}</span><span class="reg">${reg}</span>`;
+          tooltip.style.display = 'block';
+          const rect = container.getBoundingClientRect();
+          let x = event.clientX - rect.left + 14;
+          let y = event.clientY - rect.top - 14;
+          if (x + 180 > rect.width) x -= 200;
+          if (y < 0) y = 4;
+          tooltip.style.left = x + 'px';
+          tooltip.style.top = y + 'px';
+        })
+        .on('mouseleave', () => { tooltip.style.display = 'none'; });
+
+    // Borders
+    g.append('path').datum(borders)
+      .attr('fill','none').attr('stroke','#1c3a58').attr('stroke-width','0.35').attr('d',path);
+
+    // Sphere outline
+    g.append('use').attr('href','#sphere')
+      .attr('fill','none').attr('stroke','#2a4a70').attr('stroke-width','0.8');
+
+    // Capital dots
+    Object.entries(capitalCoords).forEach(([id, coords]) => {
+      const [lon, lat] = coords;
+      const xy = projection([lon, lat]);
+      if (!xy || xy.some(v => isNaN(v))) return;
+      g.append('circle')
+        .attr('cx', xy[0]).attr('cy', xy[1]).attr('r', 1.2)
+        .attr('fill','#ffd060').attr('stroke','#0a1628').attr('stroke-width',0.35)
+        .attr('pointer-events','none');
+    });
+
+    // Country labels (large countries)
+    const bigLabels = [
+      {id:'840',t:'USA',sz:7},{id:'124',t:'Canada',sz:7},{id:'076',t:'Brazil',sz:7.5},
+      {id:'643',t:'Russia',sz:8},{id:'156',t:'China',sz:7.5},{id:'036',t:'Australia',sz:7},
+      {id:'356',t:'India',sz:7},{id:'032',t:'Argentina',sz:6.5},{id:'566',t:'Nigeria',sz:6},
+      {id:'818',t:'Egypt',sz:6},{id:'504',t:'Morocco',sz:5.5},{id:'012',t:'Algeria',sz:6.5},
+      {id:'434',t:'Libya',sz:6},{id:'466',t:'Mali',sz:6},{id:'562',t:'Niger',sz:6},
+      {id:'180',t:'DR Congo',sz:6},{id:'710',t:'S. Africa',sz:6},{id:'729',t:'Sudan',sz:5.5},
+      {id:'728',t:'S. Sudan',sz:5},{id:'250',t:'France',sz:5.5},{id:'276',t:'Germany',sz:5.5},
+      {id:'826',t:'UK',sz:5},{id:'380',t:'Italy',sz:5.5},{id:'724',t:'Spain',sz:5.5},
+      {id:'792',t:'Turkey',sz:6},{id:'364',t:'Iran',sz:6},{id:'368',t:'Iraq',sz:5.5},
+      {id:'682',t:'Saudi Arabia',sz:5.5},{id:'586',t:'Pakistan',sz:6},{id:'398',t:'Kazakhstan',sz:6},
+      {id:'643',t:'Russia',sz:8},{id:'496',t:'Mongolia',sz:5.5},{id:'360',t:'Indonesia',sz:5.5},
+      {id:'170',t:'Colombia',sz:5},{id:'604',t:'Peru',sz:5},{id:'484',t:'Mexico',sz:6},
+      {id:'152',t:'Chile',sz:5},{id:'068',t:'Bolivia',sz:5},{id:'862',t:'Venezuela',sz:5},
+      {id:'704',t:'Vietnam',sz:5},{id:'764',t:'Thailand',sz:5},{id:'104',t:'Myanmar',sz:5},
+    ];
+
+    bigLabels.forEach(lb => {
+      const feat = countriesFeatures.features.find(f => String(f.id).padStart(3,'0') === lb.id);
+      if (!feat) return;
+      const c = path.centroid(feat);
+      if (!c || c.some(v => isNaN(v))) return;
+      const txt = g.append('text')
+        .attr('class','country-label')
+        .attr('x', c[0]).attr('y', c[1])
+        .attr('text-anchor','middle').attr('dominant-baseline','middle')
+        .attr('font-size', lb.sz+'px')
+        .attr('fill','rgba(255,255,255,0.85)')
+        .attr('pointer-events','none')
+        .text(lb.t);
+      txt.datum({_labelSize: lb.sz});
+    });
+
+    // Ocean labels
+    const oceans = [
+      {t:'PACIFIC OCEAN',lon:-150,lat:10},{t:'ATLANTIC OCEAN',lon:-30,lat:15},
+      {t:'INDIAN OCEAN',lon:75,lat:-25},{t:'ARCTIC OCEAN',lon:0,lat:82},
+      {t:'SOUTHERN OCEAN',lon:0,lat:-62},{t:'PACIFIC',lon:160,lat:-25},
+    ];
+    oceans.forEach(o => {
+      const xy = projection([o.lon, o.lat]);
+      if (!xy || xy.some(v=>isNaN(v))) return;
+      g.append('text').attr('class','ocean-label')
+        .attr('x',xy[0]).attr('y',xy[1])
+        .attr('text-anchor','middle').text(o.t);
+    });
+
+    svg.append('text')
+      .attr('x', W-10).attr('y', H-8)
+      .attr('text-anchor','end').attr('font-size','8px')
+      .attr('fill','rgba(80,130,200,0.35)')
+      .text('Natural Earth 50m • hover for details • scroll/pinch to zoom');
+  })
+  .catch(() => {
+    g.append('text').attr('x',W/2).attr('y',H/2)
+      .attr('text-anchor','middle').attr('fill','#7fb8f8').attr('font-size','14')
+      .text('Map data failed to load');
+  });
+</script>
+</body>
+</html>
